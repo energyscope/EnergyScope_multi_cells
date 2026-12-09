@@ -38,6 +38,36 @@ http://www.apache.org/licenses/LICENSE-2.0
 Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License
 
 
+# Setting up the Python environment #
+Prerequisites: Python >= 3.11 (tested with 3.12), git, and an AMPL license for the solver(s) you want to use.
+
+1. Clone the repository and go into it:
+```
+git clone https://github.com/energyscope/EnergyScope_multi_cells.git
+cd EnergyScope_multi_cells
+```
+2. Create and activate a virtual environment:
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+source .venv/bin/activate       # macOS / Linux
+```
+3. Install the tested package versions, then the `esmc` package itself in editable mode (code changes apply without reinstalling).
+The AMPL solver modules are hosted on AMPL's own package index, hence the extra URL:
+```
+pip install -r requirements_pip.txt --extra-index-url https://pypi.ampl.com
+pip install -e .
+```
+Optional extras: `pip install -e .[precalc]` (time-series pre-calculation with pvlib/oemof),
+`.[scripts]` (packages used by the analysis scripts) and `.[dev]` (Jupyter kernel). Several can be combined, e.g. `.[precalc,scripts]`.
+
+4. Activate your AMPL license:
+```
+python -m amplpy.modules activate <your-license-uuid>
+```
+
+The package version is read from the `VERSION` file: update it there when releasing a new version.
+
 # How to run the model #
 The model is coded in AMPL and uses CPLEX solver.
 
