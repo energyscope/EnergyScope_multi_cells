@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "esmc"
+description = "EnergyScope MultiCell"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+# The version is read from the VERSION file: bump it there when releasing.
+dynamic = ["version"]
+# Packages imported by the esmc package itself.
+# Exact, tested versions are pinned in requirements_pip.txt.
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=3.0",
+    "scikit-learn",
+    "plotly",
+    "geopandas>=1.0",
+    "shapely>=2.0",
+    "haversine",
+    "GitPython",
+    "amplpy",
+]
+
+[project.optional-dependencies]
+# Time-series pre-calculation (esmc/preprocessing/precalc.py)
+precalc = [
+    "pvlib",
+    "oemof.thermal",
+]
+# Extra packages used by the analysis scripts in scripts/
+scripts = [
+    "matplotlib",
+    "mapclassify",
+    "kaleido",
+    "geopy",
+    "pytz",
+]
+# Running notebooks / interactive windows
+dev = [
+    "ipykernel",
+]
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.packages.find]
+include = ["esmc*"]
+
+# Non-Python files the model needs at run time (AMPL models, headers, sankey template)
+[tool.setuptools.package-data]
+esmc = [
+    "**/*.mod",
+    "**/*.run",
+    "**/*.txt",
+    "**/*.out",
+    "**/*.js",
+    "**/*.html",
+]
