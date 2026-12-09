@@ -31,17 +31,22 @@ from plotly.subplots import make_subplots
 pio.renderers.default = 'browser'
 
 import sys
+import argparse
 sys.path.append(str(Path(__file__).parents[2] / 'esmc' / 'preprocessing'))
-from precalc import generate_all_csp_ts
 
-# Configuration
-proj_year = 2050
+# Configuration (proj_year and update_ts can be set from the command line,
+# e.g. python generate_ts.py --proj-year 2035 --update)
+parser = argparse.ArgumentParser(description='Generate the hourly time series of all regions')
+parser.add_argument('--proj-year', type=int, default=2050, help='projection year of the Data folder to write into')
+parser.add_argument('--update', action='store_true', help='write the time series and weights (update_ts = True)')
+args, _ = parser.parse_known_args()
+proj_year = args.proj_year
 ref_year = 2017
 
 # check if ref_year is a leap year then we will get rid of 29/02
 leap_yr = ((ref_year % 4) == 0)
 
-dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
 if leap_yr:
     dt_utc = dt_utc[~((dt_utc.month == 2) & (dt_utc.day == 29))]
 
@@ -49,7 +54,7 @@ compute_csp = False
 read_csp = True
 read_dommisse = False
 read_actual = True
-update_ts = False
+update_ts = args.update
 plot_final = False
 
 expected_cp_tidal = 0.2223 # from Hammons T.J. (2011)
@@ -69,6 +74,22 @@ ex_data_dir = data_dir / 'exogenous_data'
 dommisse_data = Path(r'C:\Users\pathiran\Documents\energy_system_modelling\ESTD\EnergyScope-EuropeanCountries2020')
 
 
+def to_region_multiindex(df, ts_name, regions=eu34_country_code_iso3166_alpha2):
+    """Put a DataFrame with one column per region (columns = region codes) into the final format:
+    columns ordered as `regions` and MultiIndex (region, ts_name).
+    Columns are selected BY LABEL, never by position. Raises an error if regions are missing, extra or duplicated."""
+    cols = pd.Index(df.columns)
+    missing = [r for r in regions if r not in cols]
+    extra = [c for c in cols if c not in regions]
+    duplicated = list(cols[cols.duplicated()])
+    if missing or extra or duplicated:
+        raise ValueError(f'{ts_name}: missing regions {missing}, extra columns {extra}, duplicated columns {duplicated}')
+    out = df.loc[:, list(regions)].copy()
+    out.columns = pd.MultiIndex.from_product([list(regions), [ts_name]])
+    return out
+
+
+
 # reading previously computed RES potentials
 res_pot = pd.read_csv(ex_data_dir / 'regions' / 'Technologies.csv', header=[0], index_col=[0, 1], sep=CSV_SEPARATOR) \
               .loc[('f_max', slice(None)), :].droplevel(level=0)
@@ -84,6 +105,7 @@ r_with_tidal = list(res_pot.loc[((res_pot.loc[:, 'TIDAL_STREAM'] > 0.1) | (res_p
 Computing time series of CSP
 """
 if compute_csp:
+    from precalc import generate_all_csp_ts  # requires pvlib
     # general parameters to convert into ESMC inputs (time series of [GW_th/GW_p,th]
     land_use_csp = 1 / 0.170  # [km^2/GW_p,e] (If SM=1, surface used for the entire plant per GW electrical installed)
     eta_tot_pt = 0.18  # projected efficiency of parabolic through power plants (IRENA)
@@ -110,9 +132,12 @@ elif read_csp:
     csp_ts = pd.read_csv(ex_data_dir / 'csp' / 'ts_csp.csv', header=[0], index_col=[0], sep=CSV_SEPARATOR)
 
 # regrouping into final_csp_ts df
-final_csp_ts = pd.DataFrame(1e-4, index=dt_utc,
-                            columns=pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['CSP']]))
-final_csp_ts.loc[:, final_csp_ts.columns.get_level_values(0).isin(list(csp_ts.columns))] = csp_ts.values
+csp_all_r = pd.DataFrame(1e-4, index=dt_utc, columns=eu34_country_code_iso3166_alpha2)
+for r in csp_ts.columns:  # assign by label
+    if r not in csp_all_r.columns:
+        raise ValueError(f'CSP time series of unknown region {r}')
+    csp_all_r[r] = csp_ts[r].values
+final_csp_ts = to_region_multiindex(csp_all_r, 'CSP')
 """
 Reading time series from Dommisse et al.
 """
@@ -127,8 +152,24 @@ all_ts = pd.DataFrame(np.nan, index=np.arange(1,8761),
                                                            'WIND_OFFSHORE', 'HYDRO_DAM', 'HYDRO_RIVER',
                                                            'TIDAL', 'SOLAR', 'CSP']]))
 
+# Input time series in LOCAL TIME (hours 1..8760, same profile for all countries for MOBILITY_PASSENGER).
+# Used for MOBILITY_PASSENGER and TIDAL (shifted to UTC below) and for CH HYDRO_DAM.
+# /!\ Never read the output of this script here (ex_data_dir / 'regions' / 'Time_series_<ref_year>.csv'):
+#     it is already in UTC and the timezone shift would be applied once more at each run.
+local_time_ts_file = ex_data_dir / 'regions' / 'Time_series_2015.csv'
+output_ts_file = ex_data_dir / 'regions' / ('Time_series_' + str(ref_year) + '.csv')
 if read_actual:
-    all_ts = pd.read_csv(ex_data_dir / 'regions' / 'Time_series_2017.csv', header=[0, 1], index_col=0, sep=';')
+    if local_time_ts_file.resolve() == output_ts_file.resolve():
+        raise ValueError('The local-time input file must not be the output file of this script: ' + str(output_ts_file))
+    all_ts = pd.read_csv(local_time_ts_file, header=[0, 1], index_col=0, sep=CSV_SEPARATOR)
+    # check that the input has not already been shifted to UTC:
+    # hour-of-year index and identical passenger mobility profile in all countries
+    if not (list(all_ts.index) == list(range(1, 8761))):
+        raise ValueError(str(local_time_ts_file) + ' should be indexed by hour of year 1..8760 (local time)')
+    mob_in = all_ts.loc[:, (slice(None), 'MOBILITY_PASSENGER')]
+    if not np.allclose(mob_in.values, mob_in.iloc[:, [0]].values):
+        raise ValueError('MOBILITY_PASSENGER differs between countries in ' + str(local_time_ts_file)
+                         + ': it seems to be already shifted from local time to UTC')
 
 for r, r_full in code_2_full.items():
     if read_dommisse and r != 'CH':
@@ -194,9 +235,10 @@ for i,j in mapping_eu_plus.items():
     weather_ts[i + '_radiation_diffuse_horizontal'] = weather_ts[j + '_radiation_diffuse_horizontal'].values
 # separate ghi and temperature
 temp_ts = weather_ts.loc[:, weather_ts.columns.str.endswith('temperature')].rename(columns=lambda x: x[:2])
-ghi_ts = pd.DataFrame((weather_ts.loc[:, weather_ts.columns.str.endswith('direct_horizontal')].values
-          + weather_ts.loc[:, weather_ts.columns.str.endswith('diffuse_horizontal')].values)/1000,  # conversion into GW/m2
-                      index=temp_ts.index, columns=temp_ts.columns)
+ghi_ts = (weather_ts.loc[:, weather_ts.columns.str.endswith('direct_horizontal')].rename(columns=lambda x: x[:2])
+          + weather_ts.loc[:, weather_ts.columns.str.endswith('diffuse_horizontal')].rename(columns=lambda x: x[:2])) \
+         / 1000  # conversion into GW/m2 (direct + diffuse added by region label)
+ghi_ts = ghi_ts.loc[:, temp_ts.columns]
 
 if leap_yr:
     temp_ts = temp_ts.loc[~((temp_ts.index.month == 2) & (temp_ts.index.day == 29)), :]
@@ -207,7 +249,7 @@ wdw = 24
 hdh = t_bh - temp_ts.copy()
 hdh = hdh.mask(hdh < 0, 0) # keeping only positive
 # hdh.loc[~hdh.index.month.isin(heating_month), :] = 0
-hdh = hdh.rolling(wdw).mean().fillna(method='bfill') # average over wdw hours to avoid high peaks
+hdh = hdh.rolling(wdw).mean().bfill() # average over wdw hours to avoid high peaks
 hdh = hdh.div(hdh.sum(axis=0), axis=1) # normalize
 
 cdh = temp_ts.copy() - t_bc
@@ -215,7 +257,7 @@ cdh = temp_ts.copy() - t_bc
 # cdh['IE'] += 2 # same for IE
 cdh = cdh.mask(cdh < 0, 0) # keeping only positive
 # cdh.loc[~cdh.index.month.isin(cooling_month), :] = 0 # keep only cooling season
-cdh = cdh.rolling(wdw).mean().fillna(method='bfill') # average over wdw hours to avoid high peaks
+cdh = cdh.rolling(wdw).mean().bfill() # average over wdw hours to avoid high peaks
 cdh = cdh.div(cdh.sum(axis=0), axis=1) # normalize
 
 # temp_day_mean = temp_ts.groupby(by=[temp_ts.index.month, temp_ts.index.day]).mean()
@@ -232,15 +274,10 @@ cdh = cdh.div(cdh.sum(axis=0), axis=1) # normalize
 #
 # cdh2 = cdh2.div(cdh2.sum(axis=0), axis=1)
 
-# final ts
-final_sh_ts = hdh.copy()
-final_sc_ts = cdh.copy()
-final_st_ts = ghi_ts.copy()
-
-# set multiindex
-final_sh_ts.columns = pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['HEAT_LOW_T_SH']])
-final_sc_ts.columns = pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['SPACE_COOLING']])
-final_st_ts.columns = pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['SOLAR']])
+# final ts (columns of hdh, cdh and ghi_ts are in the order of the weather file: select them by label)
+final_sh_ts = to_region_multiindex(hdh, 'HEAT_LOW_T_SH')
+final_sc_ts = to_region_multiindex(cdh, 'SPACE_COOLING')
+final_st_ts = to_region_multiindex(ghi_ts, 'SOLAR')
 
 
 """
@@ -267,7 +304,7 @@ elec_missing_ts = [i for i in eu34_country_code_iso3166_alpha2 if i not in list(
 if leap_yr:
     elec_load_ts = elec_load_ts.loc[~((elec_load_ts.index.month == 2) & (elec_load_ts.index.day == 29)), :]
     ref_year -= 1
-    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
     elec_load_ts = elec_load_ts.set_index(dt_utc)
 
 elec_na = elec_load_ts.isna().sum(axis=0)
@@ -281,12 +318,12 @@ for r in elec_na[elec_na > 0].index:
 
 if leap_yr:
     ref_year += 1
-    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
     dt_utc = dt_utc[~((dt_utc.month == 2) & (dt_utc.day == 29))]
     elec_load_ts = elec_load_ts.set_index(dt_utc)
 
 # getting data on heating and cooling with electricity
-hre4_path = Path(r'C:\Users\pathiran\OneDrive - UCL\Documents\PhD\EU_data\Demand\data\HRE4-Exchange-Template-WP3_v22b_website.xlsx')
+hre4_path = ex_data_dir / 'gitignored' / 'HRE4-Exchange-Template-WP3_v22b_website.xlsx'
 hre4_data = pd.read_excel(hre4_path, sheet_name='Aggregation data', header=3, index_col=[1, 5])
 hre4_data = hre4_data.loc[hre4_data['Sector'] == 'Total']
 elec_rows = ['Heat pumps total (electric)', 'Electric Heating']
@@ -340,7 +377,7 @@ final_elec_ts = final_elec_ts.mask(final_elec_ts <= 0, np.nan)
 # if leap year do the shift with index of previous year (to avoid 29/02) and then go back to ref year
 if leap_yr:
     ref_year -= 1
-    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
     final_elec_ts = final_elec_ts.set_index(dt_utc)
 
 elec_final_na = final_elec_ts.isna().sum(axis=0)
@@ -361,7 +398,7 @@ for r in elec_final_na[elec_final_na > 0].index:
 
 if leap_yr:
     ref_year += 1
-    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
     dt_utc = dt_utc[~((dt_utc.month == 2) & (dt_utc.day == 29))]
     final_elec_ts = final_elec_ts.set_index(dt_utc)
 
@@ -374,7 +411,9 @@ final_elec_ts = final_elec_ts.div(final_elec_ts.sum(axis=0), axis=1)
 for i,j in mapping_eu_plus.items():
     final_elec_ts[i] = final_elec_ts[j].values
 
-final_elec_ts.columns = pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['ELECTRICITY']])
+# columns of final_elec_ts are sorted alphabetically by the operations above: select them by label
+elec_profile_by_r = final_elec_ts.copy()  # kept for the consistency checks at the end
+final_elec_ts = to_region_multiindex(final_elec_ts, 'ELECTRICITY')
 """
 Reading PV, WIND_ONSHORE and WIND_OFFSHORE ts
 """
@@ -404,8 +443,7 @@ wind_ts = elec_re_ts.loc[:, elec_re_ts.columns.str.contains('wind')]
 pv_ts['XK'] = pv_ts.loc[:, mapping_eu_plus['XK']].values
 
 # put pv ts in proper format
-final_pv_ts = pd.DataFrame(pv_ts.loc[:, eu34_country_code_iso3166_alpha2].values, index=pv_ts.index,
-                           columns=pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['PV']]))
+final_pv_ts = to_region_multiindex(pv_ts.loc[:, eu34_country_code_iso3166_alpha2], 'PV')
 
 # check countries with missing woff ts
 woff_ts = elec_re_ts.loc[:, elec_re_ts.columns.str.contains('wind_offshore')]
@@ -477,7 +515,7 @@ for i,j in mapping_eu_plus.items():
 # if leap year do timezone change with previous year and change index at the end
 if leap_yr:
     ref_year -= 1
-dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
 final_mob_ts = pd.DataFrame(np.nan, index=dt_utc,
                             columns=pd.MultiIndex.from_product([eu34_country_code_iso3166_alpha2, ['MOBILITY_PASSENGER']]))
 final_tidal_ts = pd.DataFrame(np.nan, index=dt_utc,
@@ -494,17 +532,28 @@ for r in eu34_country_code_iso3166_alpha2:
     df = base_ts.loc[:, (r, slice(None))]
     df = pd.concat([df.loc[8759:, :], (pd.concat([df, df.loc[:2, :]]))])
     # convert timezone
-    dt = pd.date_range(start=datetime(ref_year - 1, 12, 31, 22), end=datetime(ref_year + 1, 1, 1, 1), freq='H', tz=tz)
+    dt = pd.date_range(start=datetime(ref_year - 1, 12, 31, 22), end=datetime(ref_year + 1, 1, 1, 1), freq='h', tz=tz)
     df = df.set_index(dt.tz_convert(pytz.utc))
     final_mob_ts.loc[:, (r, 'MOBILITY_PASSENGER')] = df.loc[dt_utc, (r, 'MOBILITY_PASSENGER')]
     final_tidal_ts.loc[:, (r, 'TIDAL')] = df.loc[dt_utc, (r, 'TIDAL')]
 
 if leap_yr:
     ref_year += 1
-    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='H', tz=pytz.utc)
+    dt_utc = pd.date_range(start=datetime(ref_year, 1, 1), end=datetime(ref_year, 12, 31, 23), freq='h', tz=pytz.utc)
     dt_utc = dt_utc[~((dt_utc.month == 2) & (dt_utc.day == 29))]
     final_mob_ts = final_mob_ts.set_index(dt_utc)
     final_tidal_ts = final_tidal_ts.set_index(dt_utc)
+
+# check that the local time -> UTC conversion is a single shift by the (winter) UTC offset of each country:
+# UTC hour t corresponds to local hour t + offset
+for r in eu34_country_code_iso3166_alpha2:
+    tz_r = pytz.timezone(pytz.country_timezones('RS' if r == 'XK' else r)[0])
+    offset = int(tz_r.utcoffset(datetime(ref_year, 1, 1)).total_seconds() // 3600)
+    for ts_name, final_df in [('MOBILITY_PASSENGER', final_mob_ts), ('TIDAL', final_tidal_ts)]:
+        expected = np.roll(base_ts.loc[:, (r, ts_name)].values, -offset)
+        if not np.allclose(final_df.loc[:, (r, ts_name)].values, expected):
+            raise ValueError(f'{ts_name} of {r} is not the local-time profile shifted by {offset} h to UTC')
+
 # set tidal ts to 1e-4 for countries without tidal
 final_tidal_ts.loc[:, (~final_tidal_ts.columns.get_level_values(level=0).isin(r_with_tidal), slice(None))] = 1e-4
 
@@ -524,7 +573,7 @@ ror_prod_max = (daily_ror_ts.max() / 24).droplevel(level=0)
 ror_cp = ror_year_prod / (ror_prod_max * 8760)
 ror_f_max = res_pot.loc[:, 'HYDRO_RIVER']
 # resample and interpolate data to have 8760 points
-hourly_ror_ts = (daily_ror_ts/24).resample('H').interpolate(method='time').shift(12, freq='H').loc[str(ref_year), :]
+hourly_ror_ts = (daily_ror_ts/24).resample('h').interpolate(method='time').shift(12, freq='h').loc[str(ref_year), :]
 # swaplevel in columns and localize index
 hourly_ror_ts = hourly_ror_ts.swaplevel(axis=1)
 hourly_ror_ts.index = hourly_ror_ts.index.tz_localize(tz='UTC')
@@ -557,7 +606,7 @@ dam_prod_max = (weekly_dam_inflow_ts.max() / (24*7)).droplevel(level=0)
 dam_cp = dam_year_prod / (dam_prod_max * 8760)
 dam_f_max = res_pot.loc[:, 'HYDRO_DAM']
 # resample and interpolate data to have 8760 points
-hourly_dam_ts = (weekly_dam_inflow_ts/ (24 * 7)).resample('H').interpolate(method='time').shift(24*7/2, freq='H').loc[str(ref_year), :]
+hourly_dam_ts = (weekly_dam_inflow_ts/ (24 * 7)).resample('h').interpolate(method='time').shift(24*7/2, freq='h').loc[str(ref_year), :]
 # swaplevel in columns and localize index
 hourly_dam_ts = hourly_dam_ts.swaplevel(axis=1)
 hourly_dam_ts.index = hourly_dam_ts.index.tz_localize(tz='UTC')
@@ -597,7 +646,7 @@ ror_cp_pecd = ror_year_prod_pecd / (ror_prod_max_pecd * 8760)
 ror_f_max = res_pot.loc[:, 'HYDRO_RIVER']
 ror_comp = pd.concat([ror_f_max, ror_prod_max, ror_prod_max_pecd], axis=1)
 # resample and interpolate data to have 8760 points
-hourly_ror_ts_pecd = (daily_ror_ts_pecd_country/24).resample('H').interpolate(method='time').shift(12, freq='H').loc[str(ref_year), :]
+hourly_ror_ts_pecd = (daily_ror_ts_pecd_country/24).resample('h').interpolate(method='time').shift(12, freq='h').loc[str(ref_year), :]
 # swaplevel in columns and localize index
 hourly_ror_ts_pecd = hourly_ror_ts_pecd.swaplevel(axis=1)
 hourly_ror_ts_pecd.index = hourly_ror_ts_pecd.index.tz_localize(tz='UTC')
@@ -609,7 +658,7 @@ if leap_yr:
 if ref_year == 2017:
     missing_dt = pd.date_range(start=list(hourly_ror_ts_pecd.index)[-1] + pd.to_timedelta(1, unit='h'),
                                end=pd.Timestamp(year=ref_year, month=12, day=31, hour=23, tz=pytz.utc, unit='h'),
-                               freq='H', tz=pytz.utc)
+                               freq='h', tz=pytz.utc)
     delta_t = int((pd.Timestamp(year=ref_year, month=12, day=31, hour=23, tz=pytz.utc, unit='h')
                - list(hourly_ror_ts_pecd.index)[-1]) / pd.Timedelta(hours=1))
     my_df = hourly_ror_ts_pecd.iloc[-delta_t:, :].set_index(missing_dt)
@@ -655,7 +704,7 @@ dam_cp_pecd = dam_year_prod_pecd / (dam_prod_max_pecd * 8760)
 dam_f_max = res_pot.loc[:, 'HYDRO_DAM']
 dam_comp = pd.concat([dam_f_max, dam_prod_max, dam_prod_max_pecd], axis=1)
 # resample and interpolate data to have 8760 points
-hourly_dam_ts_pecd = (weekly_dam_inflow_ts_pecd_country / (24 * 7)).resample('H').interpolate(method='time').loc[str(ref_year), :]
+hourly_dam_ts_pecd = (weekly_dam_inflow_ts_pecd_country / (24 * 7)).resample('h').interpolate(method='time').loc[str(ref_year), :]
 # swaplevel in columns and localize index
 hourly_dam_ts_pecd = hourly_dam_ts_pecd.swaplevel(axis=1)
 hourly_dam_ts_pecd.index = hourly_dam_ts_pecd.index.tz_localize(tz='UTC')
@@ -667,7 +716,7 @@ if leap_yr:
 if ref_year == 2017:
     missing_dt = pd.date_range(start=list(hourly_dam_ts_pecd.index)[-1] + pd.to_timedelta(1, unit='h'),
                                end=pd.Timestamp(year=ref_year, month=12, day=31, hour=23, tz=pytz.utc, unit='h'),
-                               freq='H', tz=pytz.utc)
+                               freq='h', tz=pytz.utc)
     delta_t = int((pd.Timestamp(year=ref_year, month=12, day=31, hour=23, tz=pytz.utc, unit='h')
                - list(hourly_dam_ts_pecd.index)[-1]) / pd.Timedelta(hours=1))
     my_df = hourly_dam_ts_pecd.iloc[-delta_t:, :].set_index(missing_dt)
@@ -694,14 +743,14 @@ final_hydro_ts = pd.DataFrame(np.nan, index=dt_utc,
 final_hydro_ts.loc[:, hourly_dam_ts.columns] = hourly_dam_ts
 final_hydro_ts.loc[:, (dam_from_pecd, 'HYDRO_DAM')] = hourly_dam_ts_pecd.loc[:, (dam_from_pecd, 'HYDRO_DAM')]
 final_hydro_ts.loc[:, (dam_from_all_ts, 'HYDRO_DAM')] = all_ts.loc[:, (dam_from_all_ts, 'HYDRO_DAM')].values
-final_hydro_ts.loc[:, (list(dam_mapping.keys()), 'HYDRO_DAM')] = final_hydro_ts.loc[:,
-                                                             (list(dam_mapping.values()), 'HYDRO_DAM')].values
+for i, j in dam_mapping.items():  # by label
+    final_hydro_ts.loc[:, (i, 'HYDRO_DAM')] = final_hydro_ts.loc[:, (j, 'HYDRO_DAM')].values
 final_hydro_ts.loc[:, (r_without_dam, 'HYDRO_DAM')] = 1e-4
 
 final_hydro_ts.loc[:, hourly_ror_ts.columns] = hourly_ror_ts
 final_hydro_ts.loc[:, (ror_from_pecd, 'HYDRO_RIVER')] = hourly_ror_ts_pecd.loc[:, (ror_from_pecd, 'HYDRO_RIVER')]
-final_hydro_ts.loc[:, (list(ror_mapping.keys()), 'HYDRO_RIVER')] = final_hydro_ts.loc[:,
-                                                             (list(ror_mapping.values()), 'HYDRO_RIVER')].values
+for i, j in ror_mapping.items():  # by label
+    final_hydro_ts.loc[:, (i, 'HYDRO_RIVER')] = final_hydro_ts.loc[:, (j, 'HYDRO_RIVER')].values
 final_hydro_ts.loc[:, (r_without_ror, 'HYDRO_RIVER')] = 1e-4
 
 # normalize time series
@@ -730,6 +779,25 @@ all_new_ts.loc[:, final_csp_ts.columns] = final_csp_ts
 # checking validity of time series
 if all_new_ts.isnull().values.any():
     print('There are NA values in the time series')
+
+# consistency checks: the time series of each region must be the one computed for that same region
+label_checks = {'HEAT_LOW_T_SH': hdh, 'SPACE_COOLING': cdh, 'SOLAR': ghi_ts, 'ELECTRICITY': elec_profile_by_r,
+                'PV': pv_ts, 'CSP': csp_ts}
+for ts_name, source_df in label_checks.items():
+    for r in source_df.columns.intersection(eu34_country_code_iso3166_alpha2):
+        if not np.allclose(all_new_ts.loc[:, (r, ts_name)].values, source_df[r].values, equal_nan=True):
+            raise ValueError(f'{ts_name} of {r} in all_new_ts is not the time series computed for {r}')
+
+# plausibility check with two independent data sources: daily PV production (renewables.ninja) of each region
+# must be more correlated with the daily irradiation (OPSD weather data) of the same region than of any other region
+r_with_weather = [r for r in eu34_country_code_iso3166_alpha2 if r not in mapping_eu_plus]
+daily_pv = all_new_ts.loc[:, (r_with_weather, 'PV')].droplevel(1, axis=1).resample('D').sum()
+daily_ghi = all_new_ts.loc[:, (r_with_weather, 'SOLAR')].droplevel(1, axis=1).resample('D').sum()
+corr_pv_ghi = pd.DataFrame({r: daily_ghi.corrwith(daily_pv[r]) for r in r_with_weather})  # index: SOLAR region
+best_ghi_for_pv = corr_pv_ghi.idxmax(axis=0)
+if not (best_ghi_for_pv == best_ghi_for_pv.index).all():
+    raise ValueError('PV and SOLAR time series do not match for regions (PV region -> best SOLAR region): '
+                     + str(best_ghi_for_pv[best_ghi_for_pv != best_ghi_for_pv.index].to_dict()))
 
 """
 Compute weights of time series for TD selection
@@ -782,7 +850,7 @@ if plot_final:
     fig.show()
 
 if update_ts:
-    all_new_ts.to_csv(ex_data_dir / 'regions' / ('Time_series_' + str(ref_year) + '.csv'), sep=CSV_SEPARATOR)
+    all_new_ts.to_csv(output_ts_file, sep=CSV_SEPARATOR)
     weights_all.to_csv(ex_data_dir / 'regions' / 'Weights.csv', sep=CSV_SEPARATOR)
 
     for r in eu34_country_code_iso3166_alpha2:
