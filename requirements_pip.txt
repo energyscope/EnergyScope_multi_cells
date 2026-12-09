@@ -1,3 +1,7 @@
+# Exact, tested package versions. Install with: pip install -r requirements_pip.txt
+# The AMPL solver modules (ampl-module-*) are hosted on AMPL's own package index:
+--extra-index-url https://pypi.ampl.com
+
 ampl-module-base==20250901
 ampl-module-cbc==20251121
 ampl-module-cplex==20251210
@@ -6,7 +10,6 @@ ampl-module-highs==20251121
 ampl-module-xpress==20251210
 amplpy==0.16.0
 ampltools==0.7.5
-appnope==0.1.4
 asttokens==3.0.1
 certifi==2026.2.25
 charset-normalizer==3.4.4
@@ -44,7 +47,6 @@ orjson==3.11.9
 packaging==26.0
 pandas==3.0.1
 parso==0.8.7
-pathlib==1.0.1
 pexpect==4.9.0
 pillow==12.1.1
 platformdirs==4.9.6
@@ -65,7 +67,6 @@ scikit-learn==1.8.0
 scipy==1.17.1
 seaborn==0.13.2
 setuptools==82.0.0
-setuptools-scm==9.2.2
 shapely==2.1.2
 simplejson==4.1.1
 six==1.17.0
