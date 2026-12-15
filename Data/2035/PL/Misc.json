@@ -1,4 +1,5 @@
 {
+    "share_heat_dhn_max": 0.39,
     "share_ned": {
         "AMMONIA": 0.3137260984960112,
         "HVC": 0.6487488325693445,
