@@ -5,8 +5,23 @@ import pandas as pd
 import csv
 from pathlib import Path
 import pickle
-from amplpy import AMPL, Environment, DataFrame
+from amplpy import AMPL, Environment, DataFrame, ErrorHandler
 from esmc.postprocessing import amplpy2pd as a2p
+
+
+class LogWarningsErrorHandler(ErrorHandler):
+    """AMPL error handler that raises errors but only logs warnings.
+
+    The default handler of amplpy raises AMPL warnings as exceptions. For instance, the presolve statistics
+    printed by AMPL after the solve ("presolve results: variables omitted ...") make the next ampl.eval fail.
+    """
+
+    def error(self, exception):
+        raise exception
+
+    def warning(self, exception):
+        logging.info('AMPL warning: ' + str(exception).strip().replace('\n', ' | '))
+
 
 # todo add possibility to choose solver with options aswell
 class OptiProbl:
@@ -370,6 +385,8 @@ class OptiProbl:
                 ampl = AMPL(Environment(binary_directory=str(ampl_path)))#, binary_name='ampl.exe'))
                 # define solver
                 ampl.setOption('solver', str(ampl_path / solver))
+            # log AMPL warnings instead of raising them (errors are still raised)
+            ampl.set_error_handler(LogWarningsErrorHandler())
 
             # Read the model and data files.
             for m in mod_path:
