@@ -123,6 +123,8 @@ param cooling_time_series {REGIONS, HOURS, TYPICAL_DAYS} >= 0, <= 1;
 param mob_pass_time_series {REGIONS, HOURS, TYPICAL_DAYS} >= 0, <= 1; # %_pass [-]: factor for sharing passenger transportation across Typical days (adding up to 1) based on https://www.fhwa.dot.gov/policy/2013cpr/chap1.cfm
 param mob_freight_time_series {REGIONS, HOURS, TYPICAL_DAYS} >= 0, <= 1; # %_fr [-]: factor for sharing freight transportation across Typical days (adding up to 1)
 param c_p_t {TECHNOLOGIES, REGIONS, HOURS, TYPICAL_DAYS} >= 0 default 1; #Hourly capacity factor [-]. If = 1 (default value) <=> no impact.
+# Technologies with an hourly capacity factor (renewables): only these ones can be curtailed (Curt)
+set CURTAILABLE_TECH := {j in TECHNOLOGIES: exists {c in REGIONS, h in HOURS, td in TYPICAL_DAYS} c_p_t [j, c, h, td] <> 1};
 
 ## Parameters added to define scenarios and technologies [Table 2]
 param end_uses_demand_year {REGIONS, END_USES_INPUT, SECTORS} >= 0 default 0; # end_uses_year [GWh]: table end-uses demand vs sectors (input to the model). Yearly values. [Mpkm] or [Mtkm] for passenger or freight mobility.
@@ -231,7 +233,7 @@ var TotalGWP{REGIONS} >= 0; # GWP_tot [ktCO2-eq./year]: Total global warming pot
 var GWP_constr {REGIONS, TECHNOLOGIES} >= 0; # GWP_constr [ktCO2-eq.]: Total emissions of the technologies
 var GWP_op {REGIONS, RESOURCES} >= 0; #  GWP_op [ktCO2-eq.]: Total yearly emissions of the resources [ktCO2-eq./y]
 var CO2_net {REGIONS, RESOURCES} >=0;
-var Curt {REGIONS, TECHNOLOGIES, HOURS, TYPICAL_DAYS} >=0; # Curtailement [GW]
+var Curt {REGIONS, CURTAILABLE_TECH, HOURS, TYPICAL_DAYS} >=0; # Curtailement [GW], only for technologies with a c_p_t
 var Network_losses {REGIONS, END_USES_TYPES, HOURS, TYPICAL_DAYS} >= 0; # Net_loss [GW]: Losses in the networks (normally electricity grid and DHN)
 var Storage_level {REGIONS, STORAGE_TECH, PERIODS} >= 0; # Sto_level [GWh]: Energy stored at each period
 var R_t_import{REGIONS, RESOURCES, HOURS, TYPICAL_DAYS} >= 0; # Import of resources from neighbouring regions modelled in the overall system
@@ -336,8 +338,11 @@ subject to size_limit {c in REGIONS, j in TECHNOLOGIES}:
 	f_min [c,j] <= F [c,j] <= f_max [c,j];
 	
 # [Eq. 10] relation between power and capacity via period capacity factor. This forces max hourly output (e.g. renewables)
-subject to capacity_factor_t {c in REGIONS, j in TECHNOLOGIES, h in HOURS, td in TYPICAL_DAYS}:
+# The curtailment is explicit for the technologies with a c_p_t, for the others it is an inequality (no Curt variable)
+subject to capacity_factor_t {c in REGIONS, j in CURTAILABLE_TECH, h in HOURS, td in TYPICAL_DAYS}:
 	F_t [c,j, h, td] + Curt[c, j, h, td] = F [c,j] * c_p_t [j, c, h, td];
+subject to capacity_factor_t_not_curtailable {c in REGIONS, j in TECHNOLOGIES diff CURTAILABLE_TECH, h in HOURS, td in TYPICAL_DAYS}:
+	F_t [c,j, h, td] <= F [c,j];
 	
 # [Eq. 11] relation between mult_t and mult via yearly capacity factor. This one forces total annual output
 subject to capacity_factor {c in REGIONS, j in TECHNOLOGIES}:

@@ -1317,7 +1317,7 @@ class Esmc:
         logging.info('Getting Curt')
 
         # Get curtailment
-        curt_t = self.esom.get_var('Curt')
+        curt_t = self.esom.get_var('Curt').rename_axis(index={'Curtailable_tech': 'Technologies'})
         curt = self.ta.from_td_to_year(ts_td=curt_t.reset_index().set_index(['Typical_days', 'Hours'])) \
             .groupby(['Regions', 'Technologies']).sum()
         # Get tech with a c_p_t defined (by addding list of res_params and flatten list of res_mult_param)
@@ -1325,8 +1325,8 @@ class Esmc:
                    + [element for sublist in
                       self.data_indep['Misc_indep']['time_series_mapping']['res_mult_params'].values()
                       for element in sublist]
-        # Keep only curt for tech_cpt
-        curt = curt.loc[(slice(None), tech_cpt),:].copy()
+        # Keep only curt for tech_cpt (Curt only exists for CURTAILABLE_TECH in the model, i.e. with a c_p_t)
+        curt = curt.loc[curt.index.get_level_values('Technologies').isin(tech_cpt), :].copy()
         # Set regions as categorical data
         curt.reset_index(inplace=True)
         curt['Regions'] = pd.Categorical(curt['Regions'], self.regions_names)
