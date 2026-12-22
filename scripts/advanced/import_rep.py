@@ -36,6 +36,9 @@ installed_capa_path = Path(r'C:\Users\pathiran\OneDrive - UCL\Documents\PhD\EU_d
 # parameters
 year_start = 2020
 year_stop = 2050
+# years of the Data folder (Data/<year>/<region>) in which the regional data are updated when print_update is True
+# (the potentials computed here do not depend on the year, except the biomass, see year_biom)
+years_to_update = [2050]
 
 # convert all the NED demand by this factor from comparison of Rixhon et al. and Dommisse et al. for BE demand
 ratio_ned_BE = 53115.3311 / 102332.37
@@ -384,36 +387,37 @@ if print_update:
     sto_all.to_csv(ex_data_dir / 'regions' / 'Storage_power_to_energy.csv', sep=CSV_SEPARATOR)
 
     # printing for each region
-    for r, r_full in code_2_full.items():
-        r_path = data_dir / str(year_stop) / r
+    for year in years_to_update:
+        for r, r_full in code_2_full.items():
+            r_path = data_dir / str(year) / r
 
-        # get actual data in directory
-        tech_r = clean_indices(pd.read_csv(r_path / 'Technologies.csv',
-                                           header=[0], index_col=[0], sep=CSV_SEPARATOR))
-        resources_r = clean_indices(pd.read_csv(r_path / 'Resources.csv',
-                                                       header=[0], index_col=[0], sep=CSV_SEPARATOR))
-        sto_r = clean_indices(pd.read_csv(r_path / 'Storage_power_to_energy.csv',
-                                                 header=[0], index_col=[0], sep=CSV_SEPARATOR))
-        with open(r_path / 'Misc.json', 'r') as fp:
-            misc_r = json.load(fp)
+            # get actual data in directory
+            tech_r = clean_indices(pd.read_csv(r_path / 'Technologies.csv',
+                                               header=[0], index_col=[0], sep=CSV_SEPARATOR))
+            resources_r = clean_indices(pd.read_csv(r_path / 'Resources.csv',
+                                                           header=[0], index_col=[0], sep=CSV_SEPARATOR))
+            sto_r = clean_indices(pd.read_csv(r_path / 'Storage_power_to_energy.csv',
+                                                     header=[0], index_col=[0], sep=CSV_SEPARATOR))
+            with open(r_path / 'Misc.json', 'r') as fp:
+                misc_r = json.load(fp)
 
 
-        # update the data for the res pot reevaluted
-        tech_r.update(tech_all.loc[(slice(None), r), :].droplevel(axis=0, level=1).T)
-        # update resources data
-        resources_r.update(resources_all.loc[(slice(None), r), :].droplevel(axis=0, level=1).T)
-        # update sto
-        sto_r.update(sto_all.loc[(slice(None), r), :].droplevel(axis=0, level=1))
-        # update solar area into misc
-        for i, j in solar_area_all.loc[r, :].to_dict().items():
-            misc_r[i] = j
+            # update the data for the res pot reevaluted
+            tech_r.update(tech_all.loc[(slice(None), r), :].droplevel(axis=0, level=1).T)
+            # update resources data
+            resources_r.update(resources_all.loc[(slice(None), r), :].droplevel(axis=0, level=1).T)
+            # update sto
+            sto_r.update(sto_all.loc[(slice(None), r), :].droplevel(axis=0, level=1))
+            # update solar area into misc
+            for i, j in solar_area_all.loc[r, :].to_dict().items():
+                misc_r[i] = j
 
-        # printing updates
-        print('print update ' + r_full)
-        misc_f = r_path / 'Misc.json'
-        with open(misc_f, mode='w') as my_file:
-            json.dump(misc_r, my_file, indent=6)
+            # printing updates
+            print('print update ' + r_full)
+            misc_f = r_path / 'Misc.json'
+            with open(misc_f, mode='w') as my_file:
+                json.dump(misc_r, my_file, indent=6)
 
-        tech_r.to_csv(r_path / 'Technologies.csv', sep=CSV_SEPARATOR)
-        resources_r.to_csv(r_path / 'Resources.csv', sep=CSV_SEPARATOR)
-        sto_r.to_csv(r_path / 'Storage_power_to_energy.csv', sep=CSV_SEPARATOR)
+            tech_r.to_csv(r_path / 'Technologies.csv', sep=CSV_SEPARATOR)
+            resources_r.to_csv(r_path / 'Resources.csv', sep=CSV_SEPARATOR)
+            sto_r.to_csv(r_path / 'Storage_power_to_energy.csv', sep=CSV_SEPARATOR)
