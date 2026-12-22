@@ -530,9 +530,13 @@ class Esmc:
                             dp.newline(out_path=indep_file)
         return
 
-    def print_td_data(self, eud_params=None, res_params=None, res_mult_params=None):
+    def print_td_data(self, eud_params=None, res_params=None, res_mult_params=None, min_cp=1e-4):
         """
-
+        Parameters
+        ----------
+        min_cp : float
+            After the rescaling of the TDs, the capacity factors (c_p_t) in ]0, min_cp[ are set to 0
+            (see Region.rescale_td_ts). Set to 0 to deactivate this filter.
 
         Returns
         -------
@@ -554,7 +558,7 @@ class Esmc:
         ts_mapping = self.data_indep['Misc_indep']['time_series_mapping']
         prod_ts = list(ts_mapping['res_params'].keys()) + list(ts_mapping['res_mult_params'].keys())
         for r in self.regions:
-            self.regions[r].rescale_td_ts(self.ta.td_count, prod_ts=prod_ts)
+            self.regions[r].rescale_td_ts(self.ta.td_count, prod_ts=prod_ts, min_cp=min_cp)
             self.regions[r].compute_peak_sh_and_sc()
             peak_sh_factor.loc[r, 'peak_sh_factor'] = self.regions[r].peak_sh_factor
             peak_sc_factor.loc[r, 'peak_sc_factor'] = self.regions[r].peak_sc_factor

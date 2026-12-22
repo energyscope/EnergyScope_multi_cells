@@ -48,6 +48,8 @@ def parse_args():
     p.add_argument('--tds', type=int, default=16)
     p.add_argument('--year', type=int, default=2050)
     p.add_argument('--tag', default='', help='suffix of the case-study name (default: <solver>_<preset>)')
+    p.add_argument('--min-cp', type=float, default=1e-4,
+                   help='capacity factors of the TDs below this value are set to 0 (0 deactivates the filter)')
     p.add_argument('--no-outputs', action='store_true', help='do not post-process and print the results')
     return p.parse_args()
 
@@ -93,7 +95,7 @@ def main():
         td_file = my_model.dat_dir / f'TD_of_days_{args.tds}.out'
         algo = 'read' if (i > 0 or td_file.exists()) else 'kmedoid'
         my_model.init_ta(algo=algo)
-        my_model.print_td_data()
+        my_model.print_td_data(min_cp=args.min_cp)
         my_model.print_data(indep=True)
 
         ampl_options = {'show_stats': 3, 'log_file': str(my_model.cs_dir / 'log.txt'), 'presolve': 200,
