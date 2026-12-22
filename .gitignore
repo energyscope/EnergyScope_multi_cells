@@ -32,3 +32,6 @@ Docs/_build/
 *.DS_Store
 
 .venv/
+# Python bytecode cache, anywhere in the repository
+__pycache__/
+*.pyc
