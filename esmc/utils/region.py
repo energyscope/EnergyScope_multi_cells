@@ -299,12 +299,24 @@ class Region:
 
         return
 
-    def rescale_td_ts(self, td_count: pd.DataFrame):
+    def rescale_td_ts(self, td_count: pd.DataFrame, prod_ts: list = None, min_cp: float = 1e-4):
         """Select and rescale the time series of the typical days (TDs)
         The time series of the typical days are rescaled such that
         the sum over the year of the synthetic time series produced from the TDs
         is equal to the sum over the year of the original time series
 
+        Parameters
+        ----------
+        td_count : pd.DataFrame
+            Number of days represented by each TD
+        prod_ts : list
+            Names of the production time series (capacity factors, c_p_t in the model).
+            After rescaling, their values in ]0, min_cp[ are set to 0: they enter the matrix of the optimisation
+            problem as coefficients of F and such small coefficients harm the numerics of the solver.
+            The energy removed is negligible (a few 1e-6 of the yearly production at most). Demand time series
+            are not filtered (they multiply the yearly demand in the model).
+        min_cp : float
+            Threshold under which the production time series are set to 0
         """
         ts = self.data['Time_series'].copy()
         tot_yr = ts.sum() # compute the total of each ts over the year
@@ -312,7 +324,20 @@ class Region:
         ts_td = ts.loc[:,td_count['TD_of_days']] # selecting only the ts of TDs
         # computing the total over the year by multiplying the total of each TD by the number of days it represents
         tot_td = ts_td.groupby(level=0).sum().mul(td_count.set_index('TD_of_days').loc[:,'#days'],axis=1).sum(axis=1)
-        ts_td = ts_td.mul(tot_yr/tot_td,axis=0, level=0).fillna(value=1e-4) # rescaling the ts of the TDs to have the same total over the year
+        ts_td = ts_td.mul(tot_yr/tot_td,axis=0, level=0) # rescaling the ts of the TDs to have the same total over the year
+        if prod_ts is not None and min_cp > 0:
+            # filtering very small capacity factors (see docstring)
+            prod_rows = ts_td.index.get_level_values(0).isin(prod_ts)
+            prod = ts_td.loc[prod_rows, :]
+            small = (prod > 0) & (prod < min_cp)
+            if small.values.any():
+                n_days = td_count.set_index('TD_of_days').loc[:, '#days']
+                removed = prod.where(small, 0).mul(n_days, axis=1).groupby(level=0).sum().sum(axis=1) \
+                          / prod.mul(n_days, axis=1).groupby(level=0).sum().sum(axis=1)
+                logging.info(f'{self.nuts}: {int(small.values.sum())} TD capacity factors < {min_cp:g} set to 0, '
+                             f'max share of yearly production removed: {removed.max():.2e} ({removed.idxmax()})')
+                ts_td.loc[prod_rows, :] = prod.mask(small, 0)
+        ts_td = ts_td.fillna(value=1e-4) # ts with a total of 0 over the TDs (0/0) get the placeholder value
         ts_td.columns = td_count['TD_number'] # set index to TD_number
         self.ts_td = ts_td
         return

@@ -800,6 +800,24 @@ if not (best_ghi_for_pv == best_ghi_for_pv.index).all():
                      + str(best_ghi_for_pv[best_ghi_for_pv != best_ghi_for_pv.index].to_dict()))
 
 """
+Filter very small capacity factors
+"""
+# Capacity factors (c_p_t) multiply the installed capacity F directly in the constraint capacity_factor_t,
+# so values like 1e-8 become matrix coefficients of 1e-8, which degrade the numerics of the LP for no physical meaning.
+# Values below min_cp are set to 0. Demand time series (shares of the yearly demand) are not filtered: they are
+# multiplied by the yearly demand before reaching the solver, so their small values are not an issue.
+# The placeholder value 1e-4 used for regions without potential (CSP, WIND_OFFSHORE, TIDAL) is kept.
+min_cp = 1e-4
+production_ts = ['PV', 'WIND_ONSHORE', 'WIND_OFFSHORE', 'HYDRO_DAM', 'HYDRO_RIVER', 'TIDAL', 'SOLAR', 'CSP']
+prod_cols = all_new_ts.columns[all_new_ts.columns.get_level_values(1).isin(production_ts)]
+prod_ts = all_new_ts.loc[:, prod_cols]
+small = (prod_ts > 0) & (prod_ts < min_cp)
+energy_removed = prod_ts.where(small, 0).sum() / prod_ts.sum()
+print(f'Setting {int(small.values.sum())} capacity factors < {min_cp:g} to 0, '
+      f'max share of yearly production removed: {energy_removed.max():.2e} ({energy_removed.idxmax()})')
+all_new_ts.loc[:, prod_cols] = prod_ts.mask(small, 0)
+
+"""
 Compute weights of time series for TD selection
 """
 # 1 . For RES

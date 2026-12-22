@@ -551,8 +551,10 @@ class Esmc:
         self.ta.generate_t_h_td()
         peak_sh_factor = pd.DataFrame(0.0, index=self.regions_names, columns=['peak_sh_factor'])
         peak_sc_factor = pd.DataFrame(0.0, index=self.regions_names, columns=['peak_sc_factor'])
+        ts_mapping = self.data_indep['Misc_indep']['time_series_mapping']
+        prod_ts = list(ts_mapping['res_params'].keys()) + list(ts_mapping['res_mult_params'].keys())
         for r in self.regions:
-            self.regions[r].rescale_td_ts(self.ta.td_count)
+            self.regions[r].rescale_td_ts(self.ta.td_count, prod_ts=prod_ts)
             self.regions[r].compute_peak_sh_and_sc()
             peak_sh_factor.loc[r, 'peak_sh_factor'] = self.regions[r].peak_sh_factor
             peak_sc_factor.loc[r, 'peak_sc_factor'] = self.regions[r].peak_sc_factor
