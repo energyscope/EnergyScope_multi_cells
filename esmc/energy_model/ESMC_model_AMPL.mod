@@ -365,7 +365,8 @@ subject to resource_constant_import {c in REGIONS, i in RES_IMPORT_CONSTANT, h i
 subject to layer_balance {c in REGIONS, l in LAYERS, h in HOURS, td in TYPICAL_DAYS}:
 		sum {i in RESOURCES} (layers_in_out[i, l] * (R_t_local [c, i, h, td] + R_t_exterior [c, i, h, td] - R_t_export[c, i, h, td] + R_t_import[c, i, h, td])) 
 		+ sum {k in TECHNOLOGIES diff STORAGE_TECH} (layers_in_out[k, l] * F_t [c, k, h, td]) 
-		+ sum {j in STORAGE_TECH} ( Storage_out [c, j, l, h, td] - Storage_in [c, j, l, h, td] )
+		+ sum {j in STORAGE_TECH: storage_eff_out [j, l] > 0} Storage_out [c, j, l, h, td]
+		- sum {j in STORAGE_TECH: storage_eff_in [j, l] > 0} Storage_in [c, j, l, h, td]
 		- End_uses [c, l, h, td]
 		= 0;
 		
@@ -396,14 +397,13 @@ subject to limit_energy_stored_to_maximum {c in REGIONS, j in STORAGE_TECH diff 
 	Storage_level [c, j, t] <= F [c, j];# Never exceed the size of the storage unit
 	
 # [Eqs. 17-18] Each storage technology can have input/output only to certain layers. If incompatible then the variable is set to 0
-subject to storage_layer_in {c in REGIONS, j in STORAGE_TECH, l in LAYERS, h in HOURS, td in TYPICAL_DAYS}:
-	Storage_in [c, j, l, h, td] * (ceil (storage_eff_in [j, l]) - 1) = 0;
-subject to storage_layer_out {c in REGIONS, j in STORAGE_TECH, l in LAYERS, h in HOURS, td in TYPICAL_DAYS}:
-	Storage_out [c, j, l, h, td] * (ceil (storage_eff_out [j, l]) - 1) = 0;
+# (sparse formulation) Storage_in/out are only referenced for compatible layers (storage_eff_in/out > 0),
+# so the incompatible ones are never generated and storage_layer_in/out are not needed.
 
 # [Eq. 19] limit the Energy to power ratio. 
-subject to limit_energy_to_power_ratio {c in REGIONS, j in STORAGE_TECH diff {"BEV_BATT","PHEV_BATT"}, l in LAYERS, h in HOURS, td in TYPICAL_DAYS}:
-	Storage_in [c, j, l, h, td] * storage_charge_time[c,j] + Storage_out [c, j, l, h, td] * storage_discharge_time[c,j] <=  F [c, j] * storage_availability[j];
+subject to limit_energy_to_power_ratio {c in REGIONS, j in STORAGE_TECH diff {"BEV_BATT","PHEV_BATT"}, l in LAYERS, h in HOURS, td in TYPICAL_DAYS: storage_eff_in [j, l] > 0 or storage_eff_out [j, l] > 0}:
+	(if storage_eff_in [j, l] > 0 then Storage_in [c, j, l, h, td] * storage_charge_time[c,j])
+	+ (if storage_eff_out [j, l] > 0 then Storage_out [c, j, l, h, td] * storage_discharge_time[c,j]) <=  F [c, j] * storage_availability[j];
 
 
 ## Exchanges
@@ -518,8 +518,9 @@ subject to EV_storage_size {c in REGIONS, j in V2G, i in EVs_BATT_OF_V2G[j]}:
 	F [c,i] = F[c,j] / vehicule_capacity [j] * batt_per_car[j];# Battery size proportional to the amount of cars
 
 # [Eq. 2.19-bis] limit the Energy to power ratio for EVs_BATT_OF_V2G. 
-subject to limit_energy_to_power_ratio_bis {c in REGIONS, i in V2G, j in EVs_BATT_OF_V2G[i], l in LAYERS, h in HOURS, td in TYPICAL_DAYS}:
-    Storage_in [c, j, l, h, td] * storage_charge_time[c,j] + (Storage_out [c, j, l, h, td] + layers_in_out[i,"ELECTRICITY"]* F_t [c, i, h, td]) * storage_discharge_time[c,j]  <= ( F [c, j] - F_t [c,i,h,td] / vehicule_capacity [i] * batt_per_car[i] ) * storage_availability[j];
+subject to limit_energy_to_power_ratio_bis {c in REGIONS, i in V2G, j in EVs_BATT_OF_V2G[i], l in LAYERS, h in HOURS, td in TYPICAL_DAYS: storage_eff_in [j, l] > 0 or storage_eff_out [j, l] > 0}:
+    (if storage_eff_in [j, l] > 0 then Storage_in [c, j, l, h, td] * storage_charge_time[c,j])
+    + ((if storage_eff_out [j, l] > 0 then Storage_out [c, j, l, h, td]) + layers_in_out[i,"ELECTRICITY"]* F_t [c, i, h, td]) * storage_discharge_time[c,j]  <= ( F [c, j] - F_t [c,i,h,td] / vehicule_capacity [i] * batt_per_car[i] ) * storage_availability[j];
 	
 # [Eq. 33 bis] Impose a minimum state of charge of EV batteries at some hours of the day
 subject to EV_storage_min_SOC {c in REGIONS, j in V2G, i in EVs_BATT_OF_V2G[j], t in PERIODS, h in HOUR_OF_PERIOD[t], td in TYPICAL_DAY_OF_PERIOD[t]}:
@@ -585,7 +586,8 @@ subject to thermal_solar_total_capacity {c in REGIONS} :
 
 # [Eq. 28]: Decentralised thermal technology must supply a constant share of heat demand.
 subject to decentralised_heating_balance  {c in REGIONS, j in TECHNOLOGIES_OF_END_USES_TYPE["HEAT_LOW_T_DECEN"] diff {"DEC_SOLAR"}, i in TS_OF_DEC_TECH[j], h in HOURS, td in TYPICAL_DAYS}:
-	F_t [c, j, h, td] + F_t_solar [c, j, h, td] + sum {l in LAYERS } ( Storage_out [c, i, l, h, td] - Storage_in [c, i, l, h, td])  
+	F_t [c, j, h, td] + F_t_solar [c, j, h, td] + sum {l in LAYERS: storage_eff_out [i, l] > 0} Storage_out [c, i, l, h, td]
+		- sum {l in LAYERS: storage_eff_in [i, l] > 0} Storage_in [c, i, l, h, td]  
 		= Shares_lowT_dec[c,j] * (end_uses_input[c,"HEAT_LOW_T_HW"] / total_time + end_uses_input[c,"HEAT_LOW_T_SH"] * heating_time_series [c, h, td] / t_op [h, td]);
 
 ## Peak demand
