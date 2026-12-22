@@ -306,7 +306,11 @@ if compute_hydro:
     # combining f_min and f_max and verify that f_max is bigger than f_min
     hydro_pot = pd.concat([hydro_fmin_jrc, hydro_fmax], axis=1, join='outer', keys=['f_min', 'f_max'])
     for col in hydro_fmax.columns:
-        hydro_pot.loc[:, ('f_max', col)] = hydro_pot.loc[:, (slice(None), col)].max(axis=1) + 1e-4
+        # f_max > f_min to avoid 0/0 in storage_level_hydro_dams (division by f_max-f_min of HYDRO_DAM).
+        # Not for DAM_STORAGE (not expanded, f_max = f_min): a width of 1e-4 would put a tiny coefficient
+        # (1e-4/(f_max-f_min of HYDRO_DAM), down to 1e-5) in storage_level_hydro_dams, harming the solver numerics.
+        eps = 0 if col == 'DAM_STORAGE' else 1e-4
+        hydro_pot.loc[:, ('f_max', col)] = hydro_pot.loc[:, (slice(None), col)].max(axis=1) + eps
     # neglect data smaller then 0.02 GW (or GWh)
     hydro_pot = hydro_pot.mask(hydro_pot < 0.02, np.nan)
 

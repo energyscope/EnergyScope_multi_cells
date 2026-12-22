@@ -106,7 +106,7 @@ param power_density_solar_thermal >=0 default 0;# Maximum power irradiance for s
 
 # Networks attributes
 param loss_network {END_USES_TYPES} >= 0 default 0; # %_net_loss: Losses coefficient [0; 1] in the networks (grid and DHN)
-param c_grid_extra >=0, default 359; # Cost to reinforce the grid due to IRE penetration [M€2015/GW_intermittentRE].
+param c_grid_extra >=0, default 359; # Cost to reinforce the grid due to IRE penetration [M€2015/GW_intermittentRE]. Independent of the unit of F[GRID] (see extra_grid).
 
 # Attributes of exchanges
 param exchange_losses {EXCHANGE_R} >=0 default 0; #losses on network for exchanges [%]
@@ -467,9 +467,15 @@ subject to freight_of_exchanges{c1 in REGIONS} :
 subject to network_losses {c in REGIONS, eut in END_USES_TYPES, h in HOURS, td in TYPICAL_DAYS}:
 	Network_losses [c,eut,h,td] = (sum {j in TECHNOLOGIES diff STORAGE_TECH: layers_in_out [j, eut] > 0} ((layers_in_out[j, eut]) * F_t [c, j, h, td])) * loss_network [eut] + (sum {i in RESOURCES: layers_in_out [i, eut] > 0} ((layers_in_out[i, eut]) * R_t_import [c, i, h, td])) * loss_network [eut];
 
-# [Eq. 21] 9.4 M€ is the extra investment needed if there is a big deployment of stochastic renewables
+# [Eq. 21] Extra investment in the grid for the deployment of intermittent renewables (IRE)
+# F[GRID] is expressed in % of the existing grid (grid_existing = 100) and c_inv[GRID] in M€ per % of the existing
+# grid (cost of the whole existing grid / 100). This unit keeps the coefficients of F[GRID] close to 1 (with
+# F[GRID] = 1 for the whole grid, c_inv[GRID] was ~7.5e4 against c_grid_extra/c_inv[GRID] ~5e-3, which harms the
+# numerics of the solver). c_grid_extra [M€/GW_IRE] does not depend on this unit:
+# C_inv[GRID] = c_inv[GRID] * F[GRID] = cost of the existing grid + c_grid_extra * (additional IRE capacity [GW])
+param grid_existing := 100; # [%] size of the existing grid, in the unit of F[GRID]
 subject to extra_grid{c in REGIONS}:
-    F [c,"GRID"] = 1 + (c_grid_extra / c_inv[c,"GRID"]) *( (F [c,"WIND_ONSHORE"]     + F [c,"WIND_OFFSHORE"]     + F [c,"PV_ROOFTOP"]   + F [c,"PV_UTILITY"]   )
+    F [c,"GRID"] = grid_existing + (c_grid_extra / c_inv[c,"GRID"]) *( (F [c,"WIND_ONSHORE"]     + F [c,"WIND_OFFSHORE"]     + F [c,"PV_ROOFTOP"]   + F [c,"PV_UTILITY"]   )
 					                                     - (f_min [c,"WIND_ONSHORE"] + f_min [c,"WIND_OFFSHORE"]  + f_min [c,"PV_ROOFTOP"] + f_min [c,"PV_UTILITY"]) );
 
 
@@ -521,8 +527,12 @@ subject to EV_storage_min_SOC {c in REGIONS, j in V2G, i in EVs_BATT_OF_V2G[j], 
 
 ## Hydro dams
 #-------------
-subject to storage_level_hydro_dams {c in REGIONS diff RWITHOUTDAM}: 
-	F [c,"DAM_STORAGE"] <= f_min [c,"DAM_STORAGE"] + (f_max [c,"DAM_STORAGE"]-f_min [c,"DAM_STORAGE"]) * (F [c,"HYDRO_DAM"] - f_min [c,"HYDRO_DAM"])/(f_max [c,"HYDRO_DAM"] - f_min [c,"HYDRO_DAM"]);
+# The dam storage grows proportionally to the new dam capacity. The term is only added if both can be expanded
+# (f_max > f_min): this avoids a division by 0 and tiny coefficients when the storage is not expanded.
+subject to storage_level_hydro_dams {c in REGIONS diff RWITHOUTDAM}:
+	F [c,"DAM_STORAGE"] <= f_min [c,"DAM_STORAGE"]
+		+ (if f_max [c,"HYDRO_DAM"] > f_min [c,"HYDRO_DAM"] and f_max [c,"DAM_STORAGE"] > f_min [c,"DAM_STORAGE"] then
+			(f_max [c,"DAM_STORAGE"]-f_min [c,"DAM_STORAGE"]) * (F [c,"HYDRO_DAM"] - f_min [c,"HYDRO_DAM"])/(f_max [c,"HYDRO_DAM"] - f_min [c,"HYDRO_DAM"]));
 
 # [Eq. 41] Hydro dams can stored the input energy and restore it whenever. Hence, inlet is the input river and outlet is bounded by max capacity
 subject to impose_hydro_dams_inflow {c in REGIONS, h in HOURS, td in TYPICAL_DAYS}: 

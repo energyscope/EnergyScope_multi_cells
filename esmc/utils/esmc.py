@@ -1109,6 +1109,9 @@ class Esmc:
                                 upper bound on the installed capacity [GW] (or [GWh] for storage technologies),
                                 year production [GWh] (or losses for storage technologies)
                                 ]
+                                Exception: F of GRID is the relative size of the grid [-] (1 = existing grid).
+                                In the model, it is in [% of the existing grid] (see extra_grid in the model),
+                                and it is converted back here.
 
         self.results['Sto_assets']: It has the following columns:
                                     ['Regions', 'Technologies', 'F', 'f_min', 'f_max', 'Losses', 'Year_energy_flux',
@@ -1131,6 +1134,11 @@ class Esmc:
         # EXTRACTING OPTIMISATION MODEL RESULTS
         # installed capacity
         f = self.esom.get_var('F')
+        # In the model, F[GRID] is expressed in % of the existing grid (see extra_grid in the model, for numerics).
+        # In the results, it is converted back to the relative size of the grid (1 = existing grid).
+        if 'GRID' in f.index.get_level_values('Technologies'):
+            grid_existing = self.esom.ampl.get_value('grid_existing')
+            f.loc[(slice(None), 'GRID'), 'F'] = f.loc[(slice(None), 'GRID'), 'F'] / grid_existing
         # energy produced by the technology
         f_t = self.esom.get_var('F_t')
         f_year = self.ta.from_td_to_year(ts_td=f_t.reset_index().set_index(['Typical_days', 'Hours'])) \
