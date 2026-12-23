@@ -43,11 +43,17 @@ class PeakMemory:
     def _run(self):
         me = psutil.Process()
         while not self._stop:
+            rss = 0
             try:
-                rss = me.memory_info().rss + sum(p.memory_info().rss for p in me.children(recursive=True))
-                self.peak = max(self.peak, rss)
-            except psutil.Error:
-                pass
+                procs = [me] + me.children(recursive=True)
+            except Exception:
+                procs = [me]
+            for p in procs:  # each process separately: one that ends or cannot be read does not cancel the sample
+                try:
+                    rss += p.memory_info().rss
+                except Exception:
+                    pass
+            self.peak = max(self.peak, rss)
             time.sleep(self.dt)
 
     def __enter__(self):
@@ -110,6 +116,8 @@ def main():
     opts = list(PRESETS[args.solver][args.preset]) + SOL_CHECK + [f'timelimit={args.timelimit:g}']
     if args.threads:
         opts.append(f'threads={args.threads}')
+    if args.solver == 'gurobi':
+        opts.append('outlev=1')  # log of the solver (coefficient ranges, barrier iterations)
     opts += args.extra.split()
     work = case_dir / 'solve_tests' / tag
     work.mkdir(parents=True, exist_ok=True)
