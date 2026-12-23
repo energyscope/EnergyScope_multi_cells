@@ -1096,9 +1096,29 @@ class Esmc:
 
         return
 
-    def get_assets(self, save_hourly:list=[]):
+    def _cheap_assets(self, df: pd.DataFrame, rel_cost_tol: float):
+        """Boolean Series on the index (Regions, Technologies) of df: True if the annualised cost of the asset
+        (C_inv annualised + C_maint) is below rel_cost_tol times the objective and its lower bound f_min is 0"""
+        if self.results['Cost_breakdown'] is None:
+            self.get_cost_breakdown()
+        if self.results_all.get('Objective') is None:
+            self.get_objective()
+        obj = abs(float(np.asarray(self.results_all['Objective']).flatten()[0]))
+        cost = self.results['Cost_breakdown'][['C_inv', 'C_maint']].fillna(0).sum(axis=1)
+        cost = {(str(r), str(e)): v for (r, e), v in cost.items()}
+        cost_df = pd.Series([cost.get((str(r), str(t)), 0.) for r, t in df.index], index=df.index)
+        no_fmin = ~(df['f_min'].fillna(0) > 0)
+        return (cost_df < rel_cost_tol * obj) & no_fmin
+
+    def get_assets(self, save_hourly:list=[], rel_cost_tol: float = 1e-5, util_tol: float = 1e-4):
         """Gets the assets and stores it into the results,
         for storage assets, and additional data set is created (Sto_assets)
+
+        The unused assets are removed (numerical noise of the barrier solution without crossover):
+        assets with an annualised cost (C_inv annualised + C_maint) < rel_cost_tol * objective, without lower bound
+        (f_min = 0) and not used (technologies: F_year < 0.1 GWh or utilisation F_year/(8760*F) < util_tol,
+        storage: Year_energy_flux < 1 GWh). The remaining differences in the energy balance of the layers are shown
+        in the NUMERICAL_RESIDUAL row of Year_balance.
 
         self.results['Assets']: Each asset is defined by its installed capacity (F) [GW],
                                 the bound on it (f_min,f_max) [GW]
@@ -1173,6 +1193,14 @@ class Esmc:
         assets = assets.mask((assets > -treshold) & (assets < treshold), np.nan)
         treshold = 1e-1
         assets['F_year'] = assets['F_year'].mask((assets['F_year'] > -treshold) & (assets['F_year'] < treshold), np.nan)
+        # unused assets (numerical noise of the barrier without crossover): cheap, no lower bound and not used
+        # (production < 0.1 GWh or utilisation < util_tol) -> F and F_year removed
+        sto_tech = list(self.ref_region.data['Storage_power_to_energy'].index)
+        cheap = self._cheap_assets(assets, rel_cost_tol=rel_cost_tol)
+        util = assets['F_year'].abs() / (assets['F'] * 8760)
+        unused = cheap & (assets['F_year'].isna() | (util < util_tol)) \
+                 & ~assets.index.get_level_values('Technologies').isin(sto_tech)
+        assets.loc[unused, ['F', 'F_year']] = np.nan
 
         # STORAGE ASSETS COMPUTATIONS
         # compute the balance
@@ -1219,6 +1247,12 @@ class Esmc:
         self.categorical_esmc(df=sto_assets, col_name='Technologies', el_name='Technologies')
         sto_assets.sort_values(by=['Regions', 'Technologies'], axis=0, ignore_index=True, inplace=True)
         sto_assets.set_index(['Regions', 'Technologies'], inplace=True)
+        # unused storage (numerical noise of the barrier without crossover): cheap, no lower bound and
+        # energy flux < 1 GWh/y -> capacity and losses removed (also from the losses in assets['F_year'])
+        unused_sto = self._cheap_assets(sto_assets, rel_cost_tol=rel_cost_tol) \
+                     & ~(sto_assets['Year_energy_flux'].abs() >= 1)
+        sto_assets.loc[unused_sto, ['F', 'Losses', 'Year_energy_flux', 'Storage_in_max', 'Storage_out_max']] = np.nan
+        assets.loc[list(sto_assets.index[unused_sto]), ['F', 'F_year']] = np.nan
         # put very small values as nan
         treshold = 1
         sto_assets = sto_assets.mask((sto_assets > -treshold) & (sto_assets < treshold), np.nan)
@@ -1240,8 +1274,10 @@ class Esmc:
 
         return
 
-    def get_year_balance(self):
-        """Get the year energy balance of each layer"""
+    def get_year_balance(self, rel_res_tol: float = 1e-4):
+        """Get the year energy balance of each layer.
+        The row NUMERICAL_RESIDUAL closes the balance of each layer (values removed as numerical noise and residual
+        of the solver). A warning is logged if it is above rel_res_tol of the flows of the layer (and above 1 GWh)."""
         logging.info('Getting Year_balance')
 
         # EXTRACT RESULTS FROM OPTIMISATION MODEL
@@ -1305,6 +1341,27 @@ class Esmc:
         treshold = 1e-1
         year_balance = year_balance.mask((year_balance.min(axis=1) > -treshold) & (year_balance.max(axis=1) < treshold),
                                          np.nan)
+
+        # Explicit numerical residual: closes the balance of each layer in each region (sum of the column = 0).
+        # It gathers the values removed as numerical noise (small values, unused assets)
+        # and the residual of the solver (barrier solution without crossover)
+        residual = -year_balance.groupby('Regions', observed=True).sum()
+        flows = year_balance.clip(lower=0).groupby('Regions', observed=True).sum()
+        # warning if the residual is above rel_res_tol of the flows of the layer (and above 1 GWh)
+        big = (residual.abs() > rel_res_tol * flows) & (residual.abs() > 1)
+        for i, j in zip(*np.where(big.values)):
+            r, l = big.index[i], big.columns[j]
+            logging.warning(f'Year_balance of {l} in {r}: numerical residual of {residual.loc[r, l]:.3g} GWh '
+                            f'({residual.loc[r, l] / flows.loc[r, l]:.2e} of the flows of the layer)')
+        residual = residual.mask(residual.abs() < 1e-6, np.nan)
+        residual['Elements'] = 'NUMERICAL_RESIDUAL'
+        residual = residual.reset_index().set_index(['Regions', 'Elements'])
+        year_balance = pd.concat([year_balance, residual], axis=0)
+        year_balance = year_balance.reset_index()
+        year_balance['Regions'] = pd.Categorical(year_balance['Regions'], self.regions_names)
+        year_balance['Elements'] = pd.Categorical(year_balance['Elements'], ordered_list + ['NUMERICAL_RESIDUAL'])
+        year_balance.sort_values(by=['Regions', 'Elements'], axis=0, ignore_index=True, inplace=True)
+        year_balance.set_index(['Regions', 'Elements'], inplace=True)
 
         # Store into results
         self.results['Year_balance'] = year_balance
