@@ -13,6 +13,9 @@ import esmc.postprocessing.amplpy2pd as a2p
 from esmc.utils.df_utils import clean_indices
 from esmc.common import CSV_SEPARATOR, AMPL_SEPARATOR, named_space_id
 import shutil
+import os
+import subprocess
+import time
 import git
 import pandas as pd
 import csv
@@ -655,13 +658,14 @@ class Esmc:
         return
 
     def set_esom(self, ref_dir=None, ampl_options=None, copy_from_ref=True, solver='cplex', ampl_path=None, mod_path=list(),
-                 threads=None):
+                 threads=None, extra_options=None):
         """
 
         Set the energy system optimisation model (esom) with the mod and dat files from ref_dir that are copied into the
         case study directory.
 
         threads: number of threads of the solver with the default ampl_options (None: the solver uses all the cores)
+        extra_options: list of solver options added to the default ampl_options, e.g. ['baralg=1']
         """
 
         if len(mod_path) == 0:
@@ -708,6 +712,8 @@ class Esmc:
                              'display=2']
             if threads is not None:
                 cplex_options.append('threads=' + str(int(threads)))
+            if extra_options:
+                cplex_options += list(extra_options)
             cplex_options_str = ' '.join(cplex_options)
             ampl_options = {'show_stats': 3,
                             'log_file': str(self.cs_dir / 'log.txt'), 
@@ -716,6 +722,10 @@ class Esmc:
                             'gentimes': 1,
                             'stdout': 'tty',  # Force immediate output to terminal
                             'cplex_options': cplex_options_str}
+
+        # keep the arguments to generate the same problem again after an external solve (see solve_esom)
+        self._esom_args = dict(ref_dir=ref_dir, ampl_options=ampl_options, copy_from_ref=False, solver=solver,
+                               ampl_path=ampl_path, mod_path=mod_path)
 
         # set ampl for step_2
         logging.info('Setting esom into ' + str(self.cs_dir))
@@ -739,12 +749,16 @@ class Esmc:
 
         return
 
-    def solve_esom(self, run=True):
+    def solve_esom(self, run=True, external=False):
         """Solves the esom wih ampl
 
         Parameters
         ----------
         run
+        external : bool
+            If True, AMPL writes the problem (.nl file) and is closed during the solve, the solver runs alone on the
+            .nl file, then AMPL generates the problem again and reads the solution (.sol file). Same solution, but the
+            memory of AMPL is freed during the solve (about 70 GB on EU34).
 
         Returns
         -------
@@ -764,7 +778,10 @@ class Esmc:
             # logging info
             logging.info('Solving optimisation problem')
             # running esom
-            self.esom.run_ampl()
+            if external:
+                self._solve_external()
+            else:
+                self.esom.run_ampl()
             # logging info
             logging.info('Finished run')
             # print in log main outputs, suppressing potential warnings from solver
@@ -778,6 +795,63 @@ class Esmc:
                     self.esom.ampl.eval(expr)
                 except Exception as e:
                     logging.warning(f"AMPL eval failed for '{expr}': {e}")
+        return
+
+    def _solve_external(self):
+        """Solves the esom with the solver outside of AMPL (see solve_esom)"""
+        solver = self._esom_args['solver']
+        options = self.esom.options
+        stub = self.cs_dir / 'esmc'
+        # 1. generate and write the problem, then close AMPL to free its memory
+        t0 = time.time()
+        for o in options:
+            self.esom.ampl.setOption(o, options[o])
+        self.esom.ampl.eval('write ("b" & "' + stub.as_posix() + '");')
+        self.esom.ampl.setOption('log_file', '')
+        self.esom.ampl.close()
+        t_write = time.time() - t0
+        logging.info('Problem written in ' + str(stub) + '.nl in ' + str(round(t_write)) + ' s, AMPL closed')
+
+        # 2. solver alone on the .nl file, its options are given by the environment variable <solver>_options
+        binary, bin_dirs = _solver_binary(solver)
+        env = dict(os.environ)
+        env[solver + '_options'] = options.get(solver + '_options', '')
+        env['PATH'] = os.pathsep.join(bin_dirs + [env.get('PATH', '')])  # the AMPL licence is next to the drivers
+        sol = stub.parent / (stub.name + '.sol')
+        if sol.exists():
+            sol.unlink()
+        t0 = time.time()
+        with open(self.cs_dir / 'solver_log.txt', 'w') as log:
+            p = subprocess.Popen([binary, str(stub), '-AMPL'], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, universal_newlines=True)
+            for line in p.stdout:  # in the solver log and on screen
+                log.write(line)
+                log.flush()
+                print(line, end='', flush=True)
+            rc = p.wait()
+        t_solve = time.time() - t0
+        logging.info('Solver finished with exit code ' + str(rc) + ' in ' + str(round(t_solve)) + ' s')
+        if not sol.exists():
+            raise RuntimeError('The solver wrote no solution file, see ' + str(self.cs_dir / 'solver_log.txt'))
+
+        # 3. generate the same problem again (same options, without the log file) and read the solution
+        t0 = time.time()
+        self.set_esom(**self._esom_args)
+        for o in options:
+            if o != 'log_file':
+                self.esom.ampl.setOption(o, options[o])
+        self.esom.ampl.eval('solution "' + sol.as_posix() + '";')
+        for o in ['show_stats', 'times', 'gentimes']:
+            self.esom.ampl.setOption(o, 0)
+        t_read = time.time() - t0
+        self.esom.t = [t_write + t_read, t_solve, self.esom.ampl.getData('solve_result_num;').toList()[0]]
+        print('[_ampl_elapsed_time, _solve_elapsed_time, solve_result_num]')
+        print(self.esom.t)
+        print('solve_message:', self.esom.ampl.getValue('solve_message'))
+        # problem and solution files are big
+        for f in [stub.parent / (stub.name + '.nl'), sol]:
+            if f.exists():
+                f.unlink()
         return
 
     def prints_esom(self, inputs=True, outputs=True, solve_info=False, save_hourly:list=[]):
@@ -1510,3 +1584,21 @@ class Esmc:
     # TODO here test
     #  Add a function to get hourly data of layer balance and SOC of storages
     #
+
+
+def _solver_binary(solver):
+    """Path of the solver driver installed with amplpy (ampl_module_<solver>), else the one in the PATH,
+    and the directories of the amplpy modules (where the AMPL licence is)"""
+    bin_dirs = list()
+    binary = solver
+    for name in ['ampl_module_base', 'ampl_module_' + solver]:
+        try:
+            mod = __import__(name)
+            bin_dirs.append(str(mod.bin_dir))
+        except (ImportError, AttributeError):
+            pass
+    for d in bin_dirs:
+        for name in [solver, solver + '.exe']:
+            if (Path(d) / name).exists():
+                binary = str(Path(d) / name)
+    return binary, bin_dirs
