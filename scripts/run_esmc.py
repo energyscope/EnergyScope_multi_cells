@@ -12,15 +12,15 @@ from esmc.common import eu34_country_code_iso3166_alpha2, CSV_SEPARATOR
 
 # defining cases
 cases = [
-    'ref',
-    #'ref_epsilon_onshore_re', 'ref_epsilon_local_biomass' , 'ref_epsilon_elec_grid',
-    'low_demand',
-    #'low_demand_epsilon_onshore_re', 'low_demand_epsilon_local_biomass', 'low_demand_epsilon_elec_grid',
-    'nuc'
-    #, 'nuc_epsilon_onshore_re', 'nuc_epsilon_local_biomass', 'nuc_epsilon_elec_grid'
+    'fre',
+    #'fre_epsilon_onshore_re', 'fre_epsilon_local_biomass' , 'fre_epsilon_elec_grid',
+    'suf',
+    #'suf_epsilon_onshore_re', 'suf_epsilon_local_biomass', 'suf_epsilon_elec_grid',
+    'nua'
+    #, 'nua_epsilon_onshore_re', 'nua_epsilon_local_biomass', 'nua_epsilon_elec_grid'
 ]
 
-costs_opt = {'ref': 1534711.614, 'low_demand': 1090425.704, 'nuc': 1535076.406}
+costs_opt = {'fre': 1534711.614, 'suf': 1090425.704, 'nua': 1535076.406}
 
 no_imports = ['GASOLINE', 'DIESEL', 'LFO', 'JET_FUEL', 'GAS', 'COAL', 'H2', 'AMMONIA', 'METHANOL']
 
@@ -36,6 +36,9 @@ ampl_path = None
 gwp_limit_overall = None
 re_share_primary = None
 f_perc = False
+
+# number of solver threads (the cluster has 36 cores, shared with colleagues)
+threads = 32
 
 save_hourly = ['Resources', 'Exchanges', 'Assets', 'Storage', 'Curt']
 
@@ -80,8 +83,8 @@ for c in cases:
         region.data['Technologies'] = region.data['Technologies'].drop(index=ft_to_drop)
 
     # according to scenario change some inputs
-    if c.startswith('low_demand'):
-        obj = costs_opt['low_demand']
+    if c.startswith('suf'):
+        obj = costs_opt['suf']
         # read low demand
         ld_all = pd.read_csv(my_model.project_dir / 'Data' / 'exogenous_data' / 'regions' / 'Low_demands_2050.csv',
                              header=0, index_col=[0, 1], sep=CSV_SEPARATOR) * 1000
@@ -91,8 +94,8 @@ for c in cases:
             # no short haul flights
             region.data['Misc']['share_short_haul_flights_min'] = 0
             region.data['Misc']['share_short_haul_flights_max'] = 1e-4
-    elif c.startswith('nuc'):
-        obj = costs_opt['nuc']
+    elif c.startswith('nua'):
+        obj = costs_opt['nua']
         # read nuclear projections
         nuc_all = pd.read_csv(my_model.project_dir / 'Data' / 'exogenous_data' / 'regions' / 'nuclear_2050.csv',
                               header=0, index_col=0, sep=CSV_SEPARATOR)
@@ -101,7 +104,7 @@ for c in cases:
             region.data['Technologies'].loc['NUCLEAR_SMR', 'f_min'] = nuc_all.loc[r_code, 'Nuclear']
             region.data['Technologies'].loc['NUCLEAR_SMR', 'f_max'] = nuc_all.loc[r_code, 'Nuclear'] + 1e-4
     else:
-        obj = costs_opt['ref']
+        obj = costs_opt['fre']
 
 
     # for near-optimal space exploration with epsilon optimality
@@ -139,9 +142,9 @@ for c in cases:
     # Set the Energy System Optimization Model (ESOM) as an ampl formulated problem
     if 'epsilon' in c:
         mod_path[1].parent.mkdir(parents=True, exist_ok=True)
-        my_model.set_esom(ampl_path=ampl_path, mod_path=mod_path)
+        my_model.set_esom(ampl_path=ampl_path, mod_path=mod_path, threads=threads)
     else:
-        my_model.set_esom(ampl_path=ampl_path)
+        my_model.set_esom(ampl_path=ampl_path, threads=threads)
 
     # Solving the ESOM
     my_model.solve_esom()

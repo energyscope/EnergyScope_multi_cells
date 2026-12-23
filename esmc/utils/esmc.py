@@ -654,11 +654,14 @@ class Esmc:
         dp.end_table(out_path=dat_file)
         return
 
-    def set_esom(self, ref_dir=None, ampl_options=None, copy_from_ref=True, solver='cplex', ampl_path=None, mod_path=list()):
+    def set_esom(self, ref_dir=None, ampl_options=None, copy_from_ref=True, solver='cplex', ampl_path=None, mod_path=list(),
+                 threads=None):
         """
 
         Set the energy system optimisation model (esom) with the mod and dat files from ref_dir that are copied into the
+        case study directory.
 
+        threads: number of threads of the solver with the default ampl_options (None: the solver uses all the cores)
         """
 
         if len(mod_path) == 0:
@@ -700,9 +703,11 @@ class Esmc:
                              'barstart=4',
                              'comptol=1e-5',
                              'crossover=0',
-                             'timelimit 172800',
+                             'timelimit=604800',  # 7 days (EU34 needs ~1-2 days)
                              'bardisplay=1',
                              'display=2']
+            if threads is not None:
+                cplex_options.append('threads=' + str(int(threads)))
             cplex_options_str = ' '.join(cplex_options)
             ampl_options = {'show_stats': 3,
                             'log_file': str(self.cs_dir / 'log.txt'), 
