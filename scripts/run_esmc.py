@@ -13,6 +13,7 @@ To run many cases one after the other in separate processes, with retries, see s
 import argparse
 import json
 import sys
+import traceback
 from pathlib import Path
 
 import pandas as pd
@@ -70,7 +71,7 @@ args = p.parse_args()
 regions = list(args.regions) if args.regions else list(eu34_country_code_iso3166_alpha2)
 
 # exit codes, used by run_campaign.py
-NOT_SOLVED, TIME_LIMIT = 2, 3
+NOT_SOLVED, TIME_LIMIT, OUTPUTS_FAILED = 2, 3, 4
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Runs
@@ -204,8 +205,15 @@ for i, c in enumerate(args.cases):
         print('Optimal cost of', scenario, costs[scenario], 'written in', costs_file, flush=True)
 
     # Getting and printing year results
-    my_model.get_year_results(save_hourly=save_hourly)
-    my_model.prints_esom(inputs=True, outputs=True, solve_info=True, save_hourly=save_hourly)
+    # (an error here does not mean that the case is not solved: exit code OUTPUTS_FAILED, not solved again)
+    try:
+        my_model.get_year_results(save_hourly=save_hourly)
+        my_model.prints_esom(inputs=True, outputs=True, solve_info=True, save_hourly=save_hourly)
+    except Exception:
+        traceback.print_exc()
+        my_model.esom.ampl.close()
+        print(c, 'SOLVED, but the outputs failed', flush=True)
+        sys.exit(OUTPUTS_FAILED)
 
     # delete ampl object to free resources
     my_model.esom.ampl.close()

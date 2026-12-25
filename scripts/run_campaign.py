@@ -6,7 +6,7 @@ Runs a list of cases of scripts/run_esmc.py, each in its own process (a queue), 
   finished and its own optimum is solved (it reads the optimal cost in costs_opt.json). If that optimum is not
   solved, its near-optimal cases are skipped.
 * A case that fails is run again with more robust solver options (RETRIES below), except when it reached the time
-  limit (running it again would take as long). After the last retry, the queue goes on with the next case.
+  limit (running it again would take as long) or when it is solved and only its outputs failed. After the last retry, the queue goes on with the next case.
 * A case starts only if the free memory is above --min-free-gb (other users of the cluster may need memory).
 * To stop the queue gracefully (the running case finishes, no new case starts): create the file STOP in
   case_studies/<regions>/, e.g. `touch case_studies/eu34/STOP`.
@@ -38,6 +38,7 @@ DEFAULT_JOBS = SCENARIOS + [s + '_' + d for d in DIRECTIONS for s in SCENARIOS]
 # (baralg=1: infeasibility-estimate start, more robust against wrong infeasible diagnosis; aggregate=0: no aggregator)
 RETRIES = ['', 'baralg=1', 'baralg=1 aggregate=0']
 TIME_LIMIT = 3  # exit code of run_esmc.py when the time limit is reached
+OUTPUTS_FAILED = 4  # exit code of run_esmc.py when the case is solved but its outputs failed (not solved again)
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('jobs', nargs='*', default=DEFAULT_JOBS)
@@ -172,6 +173,10 @@ while pending or running:
         if rc == 0:
             done.append(job)
             log('DONE    ' + job + ' in ' + h)
+        elif rc == OUTPUTS_FAILED:
+            done.append(job)  # solved: its optimal cost is written, its near-optimal cases can run
+            log('DONE    ' + job + ' in ' + h + ' BUT ITS OUTPUTS FAILED, see '
+                + str(space_dir / (job + args.tag) / 'run_log.txt'))
         elif rc != TIME_LIMIT and attempts[job] < len(RETRIES):
             log('FAILED  ' + job + ' (exit code ' + str(rc) + ') after ' + h + ', it will run again')
             pending.insert(0, job)

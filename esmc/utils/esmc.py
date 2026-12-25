@@ -1433,10 +1433,11 @@ class Esmc:
             logging.warning(f'Year_balance of {l} in {r}: numerical residual of {residual.loc[r, l]:.3g} GWh '
                             f'({residual.loc[r, l] / flows.loc[r, l]:.2e} of the flows of the layer)')
         residual = residual.mask(residual.abs() < 1e-6, np.nan)
+        # plain str labels before concatenating (older pandas cannot append a new label to a categorical index)
+        residual = residual.reset_index().astype({'Regions': str})
         residual['Elements'] = 'NUMERICAL_RESIDUAL'
-        residual = residual.reset_index().set_index(['Regions', 'Elements'])
-        year_balance = pd.concat([year_balance, residual], axis=0)
-        year_balance = year_balance.reset_index()
+        year_balance = year_balance.reset_index().astype({'Regions': str, 'Elements': str})
+        year_balance = pd.concat([year_balance, residual], axis=0, ignore_index=True)
         year_balance['Regions'] = pd.Categorical(year_balance['Regions'], self.regions_names)
         year_balance['Elements'] = pd.Categorical(year_balance['Elements'], ordered_list + ['NUMERICAL_RESIDUAL'])
         year_balance.sort_values(by=['Regions', 'Elements'], axis=0, ignore_index=True, inplace=True)
